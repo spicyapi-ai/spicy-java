@@ -36,6 +36,14 @@ public enum UploadContentType {
     AUDIO_MPEG("audio/mpeg", 90L * 1024 * 1024),
     /** WAV audio, up to 90 MiB and 600 seconds. */
     AUDIO_WAV("audio/wav", 90L * 1024 * 1024),
+    /** Binary glTF model, up to 90 MiB. */
+    MODEL_GLTF_BINARY("model/gltf-binary", 90L * 1024 * 1024),
+    /** Wavefront OBJ model, up to 90 MiB. */
+    MODEL_OBJ("model/obj", 90L * 1024 * 1024),
+    /** FBX model, up to 90 MiB. */
+    MODEL_FBX("model/x-fbx", 90L * 1024 * 1024),
+    /** STL model, up to 90 MiB. */
+    MODEL_STL("model/stl", 90L * 1024 * 1024),
     /** PDF document, up to 90 MiB. */
     APPLICATION_PDF("application/pdf", 90L * 1024 * 1024),
     /** Legacy Word document ({@code .doc}), up to 90 MiB. */
@@ -80,6 +88,10 @@ public enum UploadContentType {
             Map.entry("webm", VIDEO_WEBM),
             Map.entry("mp3", AUDIO_MPEG),
             Map.entry("wav", AUDIO_WAV),
+            Map.entry("glb", MODEL_GLTF_BINARY),
+            Map.entry("obj", MODEL_OBJ),
+            Map.entry("fbx", MODEL_FBX),
+            Map.entry("stl", MODEL_STL),
             Map.entry("pdf", APPLICATION_PDF),
             Map.entry("doc", APPLICATION_MSWORD),
             Map.entry("docx", APPLICATION_DOCX),
@@ -121,7 +133,8 @@ public enum UploadContentType {
      */
     public boolean document() {
         return !mediaType.startsWith("image/") && !mediaType.startsWith("audio/")
-                && !mediaType.startsWith("video/") && this != APPLICATION_OCTET_STREAM;
+                && !mediaType.startsWith("video/") && !mediaType.startsWith("model/")
+                && this != APPLICATION_OCTET_STREAM;
     }
 
     /**

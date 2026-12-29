@@ -89,7 +89,12 @@ class ContractDriftTest {
                 .map(AssetErrorReason::wireValue)
                 .collect(Collectors.toCollection(TreeSet::new));
 
-        assertEquals(enumAfter("    ErrorEnvelope:", "reason:"), ours);
+        // The shared envelope also reports errors from other endpoints. Only
+        // the asset namespace is a closed enum in this client.
+        Set<String> published = enumAfter("    ErrorEnvelope:", "reason:").stream()
+                .filter(reason -> reason.startsWith("asset_"))
+                .collect(Collectors.toCollection(TreeSet::new));
+        assertEquals(published, ours);
     }
 
     @Test
@@ -147,27 +152,60 @@ class ContractDriftTest {
         assertTrue(failure.getMessage().contains("expired"), "the diff has to name what moved");
     }
 
+    @Test
+    void anAdjacentEnumCannotSatisfyAMissingField() {
+        String contract = """
+                Example:
+                  properties:
+                    state:
+                      type: string
+                    kind: { enum: [other] }
+                Next:
+                  state: { enum: [wrong] }
+                """;
+        assertThrows(AssertionError.class, () -> enumAfter(contract, "Example:", "state:"));
+        assertThrows(AssertionError.class, () -> enumAfter(contract, "Example:", "missing:"));
+        assertEquals(Set.of("other"), enumAfter(contract, "Example:", "kind:"));
+    }
+
     private static Set<String> enumAfter(String anchor, String field) throws IOException {
         return enumAfter(Files.readString(PINNED, StandardCharsets.UTF_8), anchor, field);
     }
 
     private static Set<String> enumAfter(String contract, String anchor, String field) {
-        int start = contract.indexOf(anchor);
-        if (start < 0) {
-            throw new AssertionError("the contract has no " + anchor.trim() + " schema");
+        // Follow the indentation of this field instead of cutting a long enum
+        // at a fixed character count or matching the next property's values.
+        int scope = -1;
+        int property = -1;
+        for (String line : contract.split("\\R")) {
+            String text = line.stripLeading();
+            int indent = line.length() - text.length();
+            if (text.isEmpty() || text.startsWith("#")) {
+                continue;
+            }
+            if (scope < 0) {
+                if (text.equals(anchor.trim())) {
+                    scope = anchor.startsWith("operationId:") ? indent - 2 : indent;
+                }
+                continue;
+            }
+            if (indent <= scope || (property >= 0 && indent <= property)) {
+                break;
+            }
+            if (property < 0) {
+                if (!text.startsWith(field) && !text.startsWith("- { " + field + ",")) {
+                    continue;
+                }
+                property = indent;
+            }
+            Matcher match = ENUM.matcher(text);
+            if (match.find()) {
+                return Arrays.stream(match.group(1).split(","))
+                        .map(value -> value.trim().replaceAll("^['\"]|['\"]$", ""))
+                        .collect(Collectors.toCollection(TreeSet::new));
+            }
         }
-        String window = contract.substring(start, Math.min(start + 4000, contract.length()));
-        int at = window.indexOf(field);
-        if (at < 0) {
-            throw new AssertionError(anchor.trim() + " has no " + field + " property");
-        }
-        Matcher match = ENUM.matcher(window.substring(at, Math.min(at + 600, window.length())));
-        if (!match.find()) {
-            throw new AssertionError(anchor.trim() + " " + field + " has no enum");
-        }
-        return Arrays.stream(match.group(1).split(","))
-                .map(value -> value.trim().replaceAll("^['\"]|['\"]$", ""))
-                .collect(Collectors.toCollection(TreeSet::new));
+        throw new AssertionError(anchor.trim() + " " + field + " has no enum");
     }
 
     /**

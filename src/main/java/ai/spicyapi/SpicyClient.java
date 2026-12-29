@@ -815,7 +815,18 @@ public final class SpicyClient {
         // reasoning.
         CreateTaskRequest priced =
                 new CreateTaskRequest(request.model(), request.input(), request.callBackUrl(), null, null);
-        return call("POST", "/jobs/quote", priced, Map.of(), true, requestTimeout, TaskQuote.class);
+        JsonNode data = callForData("POST", "/jobs/quote", priced, Map.of(), true, requestTimeout);
+        if (!"USD".equals(data.path("currency").textValue()) || !data.path("quoteId").isTextual()
+                || data.path("quoteId").asText().isBlank() || !validUsd(data.path("estimatedCost"))
+                || !validUsd(data.path("maxCharge"))
+                || (data.hasNonNull("expectedCharge") && !validUsd(data.path("expectedCharge")))) {
+            throw new SpicyProtocolException("expected a valid USD quote", 200, null);
+        }
+        return decode(data, TaskQuote.class);
+    }
+
+    private static boolean validUsd(JsonNode value) {
+        return value.isTextual() && value.textValue().matches("[0-9]+([.][0-9]{1,9})?");
     }
 
     /**
@@ -1404,12 +1415,15 @@ public final class SpicyClient {
     // envelope checks and error mapping, rather than a second copy that drifts.
     <T> T call(String method, String path, Object body, Map<String, String> headers, boolean retryable,
                Duration timeout, Class<T> type) {
-        JsonNode data = callForData(method, path, body, headers, retryable, timeout);
+        return decode(callForData(method, path, body, headers, retryable, timeout), type);
+    }
+
+    private <T> T decode(JsonNode data, Class<T> type) {
         try {
             return mapper.treeToValue(data, type);
         } catch (JsonProcessingException failure) {
             throw new SpicyProtocolException(
-                    "the response payload did not match " + type.getSimpleName(), 200, failure);
+                    "the response payload did not match " + type.getSimpleName(), 200, safeCause(failure));
         }
     }
 
@@ -1465,7 +1479,7 @@ public final class SpicyClient {
                 envelope = mapper.readTree(response.body());
             } catch (JsonProcessingException malformed) {
                 SpicyProtocolException failure =
-                        new SpicyProtocolException("the response body was not JSON", status, malformed);
+                        new SpicyProtocolException("the response body was not JSON", status, safeCause(malformed));
                 if (retryable && attempt < maxRetries
                         && SpicyApiException.RETRYABLE_HTTP_STATUS.contains(status)) {
                     lastFailure = failure;
@@ -1484,8 +1498,8 @@ public final class SpicyClient {
             String requestId = envelope.path("request_id").asText("");
             if (status / 100 != 2 || code != 200) {
                 String message = envelope.path("msg").asText("the request failed with HTTP " + status);
-                SpicyApiException failure = new SpicyApiException(message, status, code, requestId,
-                        retryAfterOf(response), failureReason(envelope.get("data")));
+                SpicyApiException failure = new SpicyApiException(redact(message), status, code,
+                        redact(requestId), retryAfterOf(response), redact(failureReason(envelope.get("data"))));
                 if (retryable && attempt < maxRetries && failure.transientFailure()
                         && !outlastsBudget(failure.retryAfter().orElse(null), deadline)) {
                     lastFailure = failure;
@@ -1563,6 +1577,15 @@ public final class SpicyClient {
                 return null;
             }
         }
+    }
+
+    private String redact(String text) {
+        return text == null ? null : text.replace(apiKey, "[REDACTED]");
+    }
+
+    // Jackson may include a fragment of the response in its diagnostic.
+    private Throwable safeCause(Throwable failure) {
+        return failure.getMessage() != null && failure.getMessage().contains(apiKey) ? null : failure;
     }
 
     // A failure envelope may carry data: {"reason": "<code>"}. Any non-empty string is passed

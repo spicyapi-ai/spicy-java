@@ -32,6 +32,13 @@ public record CreateTaskRequest(String model, Map<String, Object> input, String 
     public CreateTaskRequest {
         model = Internal.requireText(model, "model");
         input = Internal.unmodifiableCopy(Objects.requireNonNull(input, "input"));
+        if (quoteId != null && quoteId.isBlank()) {
+            throw new IllegalArgumentException("quoteId must not be blank");
+        }
+        if (expectedCost != null && (expectedCost.signum() < 0 || expectedCost.scale() > 9)) {
+            throw new IllegalArgumentException(
+                    "expectedCost must be a non-negative USD amount with at most nine fractional digits");
+        }
     }
 
     /**
@@ -64,10 +71,14 @@ public record CreateTaskRequest(String model, Map<String, Object> input, String 
      *
      * @param quote a quote obtained for this same request
      * @return a new request carrying the quote token and confirmed amount
+     * @throws IllegalArgumentException when the quote lacks a signed ID or a valid USD amount
      * @throws NullPointerException when {@code quote} is null
      */
     public CreateTaskRequest withQuote(TaskQuote quote) {
         Objects.requireNonNull(quote, "quote");
+        if (!"USD".equals(quote.currency()) || quote.quoteId() == null || quote.estimatedCost() == null) {
+            throw new IllegalArgumentException("expected a signed USD quote");
+        }
         return new CreateTaskRequest(model, input, callBackUrl, quote.quoteId(), quote.estimatedCost());
     }
 }

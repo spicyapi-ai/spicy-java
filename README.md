@@ -4,7 +4,7 @@
 
 **Official Java SDK for [SpicyAPI](https://spicyapi.ai)** — image, video, audio and text models behind one API.
 
-[Get a key](https://spicyapi.ai) · [Models](https://spicyapi.ai/models) · [Docs](https://docs.spicyapi.ai) · [Status](https://status.spicyapi.ai)
+[Get a key](https://spicyapi.ai) · [Models](https://spicyapi.ai/models) · [Docs](https://spicyapi.ai/docs) · [Status](https://status.spicyapi.ai)
 
 </div>
 
@@ -67,7 +67,7 @@ by ascending `zIndex` to rebuild the picture.
 
 ## Start from a local file
 
-Image-to-video, face swap and image editing need your material on our side first. Upload returns a
+Image-to-video generation and image editing need your material on our side first. Upload returns a
 `spicy://` URI; that is what goes into the input. A publicly reachable HTTPS URL can go in directly
 and needs no upload at all.
 
@@ -95,8 +95,9 @@ of what the presigned URL signed, so they are forwarded **unchanged** — drop o
 helpfully add one and storage answers 403. And no SpicyAPI key is attached: the URL is itself the
 grant, and it points at storage rather than at us.
 
-Images are accepted to 10 MiB; audio, video and reference documents to 90 MiB; LoRA weights to
-2 GiB. The client refuses an oversized file locally, before the ticket is requested. Documents —
+Images can be up to 10 MiB. Audio, video, reference documents and 3D models are limited to
+90 MiB. The SDK recognizes GLB, OBJ, FBX and STL files by extension. LoRA weights can be up to
+2 GiB. The client rejects oversized files before requesting an upload ticket. Documents —
 PDF, Word, Excel, PowerPoint, Keynote, Pages, Numbers, plain text and Markdown — are for models whose
 schema asks for a reference file, and `uploadFile` infers their type from the extension like any
 other. A `.safetensors` file is sent as `application/octet-stream`
@@ -384,7 +385,7 @@ contract, public repository.
 
 ## Links
 
-- [Documentation](https://docs.spicyapi.ai)
+- [Documentation](https://spicyapi.ai/docs)
 - [API reference](https://docs.spicyapi.ai/docs/api-reference)
 
 ---

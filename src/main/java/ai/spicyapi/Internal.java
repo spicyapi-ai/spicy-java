@@ -76,7 +76,7 @@ final class Internal {
         try {
             uri = new URI(text);
         } catch (URISyntaxException malformed) {
-            throw new IllegalArgumentException("baseUrl must be an absolute URL", malformed);
+            throw new IllegalArgumentException("baseUrl must be an absolute URL");
         }
         if (uri.getScheme() == null || uri.getHost() == null) {
             throw new IllegalArgumentException("baseUrl must be an absolute URL");
@@ -102,7 +102,20 @@ final class Internal {
 
     private static boolean isLoopback(String host) {
         String normalized = host.toLowerCase(Locale.ROOT).replace("[", "").replace("]", "");
-        return normalized.equals("localhost") || normalized.equals("::1") || normalized.startsWith("127.");
+        if (normalized.equals("localhost") || normalized.equals("::1")) {
+            return true;
+        }
+        // Check the literal address without doing a DNS lookup.
+        String[] parts = normalized.split("\\.", -1);
+        if (parts.length != 4 || !parts[0].equals("127")) {
+            return false;
+        }
+        for (String part : parts) {
+            if (!part.matches("0|[1-9][0-9]{0,2}") || Integer.parseInt(part) > 255) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static String encodePathSegment(String value) {
