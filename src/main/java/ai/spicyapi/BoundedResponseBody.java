@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Flow;
+import java.util.function.Consumer;
 
 /**
  * Reads a response body into a string, refusing one that grows past a byte ceiling.
@@ -43,8 +44,12 @@ final class BoundedResponseBody {
     private BoundedResponseBody() {
     }
 
-    static HttpResponse.BodyHandler<String> handler(long limit) {
-        return info -> new BoundedSubscriber(limit);
+    /** {@code onHeaders} runs as soon as the status and headers arrive, whatever becomes of the body. */
+    static HttpResponse.BodyHandler<String> handler(long limit, Consumer<HttpResponse.ResponseInfo> onHeaders) {
+        return info -> {
+            onHeaders.accept(info);
+            return new BoundedSubscriber(limit);
+        };
     }
 
     /**

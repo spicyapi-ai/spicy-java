@@ -36,13 +36,54 @@ import java.util.Optional;
  * @param requestId        the {@code X-Request-Id} of the request that created this task, when one
  *                         was recorded. It matches a synchronous text call made through the OpenAI,
  *                         Anthropic or Gemini compatible endpoints to the task that charged it
+ * @param errorReason      machine-readable detail for {@code errorCode}, or {@code null} when none was
+ *                         reported. {@code minor_safety} means the content was flagged as possibly
+ *                         involving a minor. More values may be added: they arrive here unchanged,
+ *                         so treat an unknown one like {@code null}
+ * @param funding          which funds paid {@code cost}, or {@code null} until the task is settled
+ * @param billingRoute     {@code economy} or {@code official}: which price applied, on models with an
+ *                         economy route, once the task is settled; {@code null} otherwise
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record TaskRecord(String taskId, String sourceTaskId, String model, TaskState state, JsonNode input,
                          TaskOutput output, TaskErrorCode errorCode, String errorMessage, BigDecimal cost,
                          boolean settled, Instant createdAt, Instant deadlineAt, Instant completedAt,
                          String contentState, String contentRemovedBy, Instant purgedAt,
-                         TaskRetention retention, String requestId) {
+                         TaskRetention retention, String requestId, String errorReason, TaskFunding funding,
+                         String billingRoute) {
+
+    /**
+     * The shape this record had before {@code errorReason}, {@code funding} and {@code billingRoute}
+     * were added, kept so existing callers still compile.
+     *
+     * @param taskId           the task identifier
+     * @param sourceTaskId     present when this task was created by an explicit retry
+     * @param model            the endpoint this task ran on
+     * @param state            the lifecycle state
+     * @param input            normalized model input
+     * @param output           the result
+     * @param errorCode        the failure identifier
+     * @param errorMessage     human-readable failure reason
+     * @param cost             the final charge once {@code settled}, otherwise the amount held
+     * @param settled          whether {@code cost} is final
+     * @param createdAt        when the task was accepted
+     * @param deadlineAt       the service's execution deadline
+     * @param completedAt      when the task reached a terminal state
+     * @param contentState     whether the content is still stored
+     * @param contentRemovedBy who removed the content
+     * @param purgedAt         when the content was destroyed
+     * @param retention        the removal schedule for this task's content
+     * @param requestId        the request that created this task
+     */
+    public TaskRecord(String taskId, String sourceTaskId, String model, TaskState state, JsonNode input,
+                      TaskOutput output, TaskErrorCode errorCode, String errorMessage, BigDecimal cost,
+                      boolean settled, Instant createdAt, Instant deadlineAt, Instant completedAt,
+                      String contentState, String contentRemovedBy, Instant purgedAt, TaskRetention retention,
+                      String requestId) {
+        this(taskId, sourceTaskId, model, state, input, output, errorCode, errorMessage, cost, settled,
+                createdAt, deadlineAt, completedAt, contentState, contentRemovedBy, purgedAt, retention, requestId,
+                null, null, null);
+    }
 
     /**
      * The shape this record had before {@code requestId} was added, kept so existing callers still

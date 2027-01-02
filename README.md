@@ -45,6 +45,9 @@ System.out.println("this will cost at most " + quote.maxCharge());
 TaskRecord task = client.run(                         // createTask + waitForTerminal
         request.withQuote(quote), UUID.randomUUID().toString());
 
+if (!task.succeeded()) {
+    System.err.println(task.taskId() + " ended " + task.state() + ": " + task.errorMessage());
+}
 task.outputText().ifPresent(System.out::println);     // some endpoints answer in text, not files
 for (TaskAsset asset : task.assets()) {
     asset.url().ifPresent(System.out::println);
@@ -330,9 +333,17 @@ status alone cannot tell you what to do:
 | --- | --- | --- |
 | `40003` | uploaded bytes do not match their ticket | start over from a fresh ticket; committing again cannot fix it |
 | `40004` | no deployment serves that parameter combination | change the parameter named in the message |
-| `40201` | insufficient balance | add funds |
+| `40201` | insufficient balance | add funds, then submit again |
+| `40202` | a spending limit on the key or account is used up | raise the limit or wait for it to reset |
+| `40301` | this key is limited to other models | allow the model on the key, or use another key |
+| `40302` | the calling IP is not on the key's allow list | add the IP, or call from an allowed one |
+| `40303` | the service is not available in this region | nothing to retry |
+| `40309` | the account has not confirmed its owner is at least 18 | confirm it in your account |
 | `40310` | the account has not verified its email address | open the verification link; the same key then works |
 | `40901` | the price moved before the task was created | quote again, keep the same idempotency key |
+| `409` | with `Retry-After`: an earlier request with this key is still being processed; without: the key belongs to a different request | wait, then resend with the same key; for a genuinely new request use a new key |
+| `429` | too many requests | wait for `Retry-After`, then resend with the same idempotency key |
+| `42901` | too many tasks running on the account | wait for one to finish, then resend with the same idempotency key |
 | `503` | a dependency is briefly unavailable | back off by `Retry-After` |
 | `50301` | no usable deployment or price right now | back off, or pick another model |
 | `50302` | a synchronous generation failed upstream and was refunded | retry under a **new** idempotency key; the original one replays the failure |
@@ -344,12 +355,52 @@ message.
 `remediation()` returns the same advice at runtime, and `describe()` puts status, code, request id,
 reason, message and advice on one line for a log record. Quote `requestId()` to support.
 
+The `402` and `403` codes have constants on `SpicyApiException`, such as `INSUFFICIENT_BALANCE` and
+`MODEL_NOT_ALLOWED`, and `permissionDenied()` is true for every `403`. Neither is ever retried for
+you: nothing changes until someone acts.
+
+## When a call fails halfway
+
+An exception does not always mean that nothing was created. Every failed submission carries the key
+it was sent with, and every failure after that carries the task ID, so a paid result is never out of
+reach:
+
+```java
+TaskRecord task;
+try {
+    task = client.run(request, idempotencyKey);
+} catch (SpicyException failure) {
+    if (!failure.taskId().isEmpty()) {
+        // The task exists and is billed as usual. Read it; do not submit it again.
+        task = client.waitForTerminal(failure.taskId());
+    } else if (failure.outcomeUnknown()) {
+        // It may exist. The same request with the same key returns it instead of a second one.
+        task = client.run(request, failure.idempotencyKey());
+    } else {
+        throw failure;                                // nothing was created
+    }
+}
+```
+
+- `outcomeUnknown()` is `false` only when nothing was sent, or the service confirmed that there is
+  nothing to pay for. While it is `true`, keep the key: for 24 hours, with the same API key and the
+  same model, input and callback URL, it returns the original task.
+- It covers one call. If the resend itself is refused, for example with a `401`, the first task may
+  still exist: fix the cause and resend under the same key.
+- A `409` with `Retry-After` means that an earlier request with this key is still being processed.
+  Wait that long, then resend under the same key.
+- `createTask` and `retryTask` fail in the same way, and `waitForTerminal` always carries the task ID.
+- An interrupted thread gets a `SpicyTransportException` with the same details, and its interrupt
+  flag stays set.
+
 ## Two things that will save you money
 
 **Keep one idempotency key per submission.** Reuse it for every resend, including after a timeout.
 A lost response does not prove the task was not created — a fresh key turns an unknown outcome into
-a second paid task. This is also why `createTask` retries automatically **only** when you passed a
-key: without one, a retry after a timeout would be a second generation and a second charge.
+a second paid task. Pass your own and store it before the call: that is what survives a crash, and
+`createTask` retries automatically **only** when you passed one. Without one the client generates a
+key, sends the request once, and hands the key back in `SpicyException.idempotencyKey()` if the call
+fails.
 
 **A task that succeeds is charged, even if the result disappoints.** `quote()` reserves nothing and
 creates nothing, so quote first when the price matters. `createTask` holds

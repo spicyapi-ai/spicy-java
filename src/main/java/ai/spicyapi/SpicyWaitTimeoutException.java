@@ -38,6 +38,7 @@ public final class SpicyWaitTimeoutException extends SpicyException {
      *
      * @return the identifier of the task that is still running
      */
+    @Override
     public String taskId() {
         return taskId;
     }

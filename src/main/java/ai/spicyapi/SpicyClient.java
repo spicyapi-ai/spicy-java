@@ -26,6 +26,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Java client for the SpicyAPI generation platform.
@@ -74,6 +77,11 @@ import java.util.Set;
  * whole taxonomy. {@link SpicyApiException} carries the HTTP status, the platform's business code,
  * the {@code request_id} to quote to support, and {@code Retry-After} when the service sent one.
  * Branch on codes; error text is prose in whichever language the account or request selected.
+ *
+ * <p>A failure does not always mean that no task was created. Every failed submission carries
+ * {@link SpicyException#idempotencyKey()} and {@link SpicyException#outcomeUnknown()}, and every
+ * failure after that carries {@link SpicyException#taskId()}, so a paid result can be fetched instead
+ * of being paid for again.
  *
  * <h2>Thread safety</h2>
  * Instances are immutable and safe to share. Build one per process and reuse it; each instance owns
@@ -845,10 +853,11 @@ public final class SpicyClient {
      * @param idempotencyKey a stable key for this one logical submission, at most 128 characters,
      *                       retained for 24 hours and bound to both this API key and the normalized
      *                       request. Replaying it returns the original task instead of creating a
-     *                       second one. Pass {@code null} only when a duplicate generation would be
-     *                       acceptable: <b>without a key this call is never retried automatically</b>,
-     *                       because a request that times out after the service accepted it would
-     *                       otherwise become a second generation and a second charge
+     *                       second one. Passing your own is what makes this call safe to repeat after
+     *                       a crash, and <b>only a call with your own key is retried
+     *                       automatically</b>. When it is {@code null} or blank, a key is generated
+     *                       and sent, and a failure carries it in
+     *                       {@link SpicyException#idempotencyKey()}
      * @return the accepted task
      * @throws NullPointerException     when {@code request} is null
      * @throws IllegalArgumentException when the key contains a line break or exceeds 128 characters
@@ -856,10 +865,12 @@ public final class SpicyClient {
      *                                  409 for a key already bound to a different request or to a
      *                                  sibling key, 40901 for a quote that expired or no longer
      *                                  matches
-     * @throws SpicyProtocolException   when the response is not the documented envelope
-     * @throws SpicyTransportException  when no usable response is obtained. With an idempotency key
-     *                                  the submission can be repeated safely; without one, treat the
-     *                                  outcome as unknown and reconcile before resubmitting
+     * @throws SpicyProtocolException   when the response is not the documented envelope, or names no
+     *                                  task
+     * @throws SpicyTransportException  when no usable response is obtained. Like the two above, it
+     *                                  carries the key that was sent and
+     *                                  {@link SpicyException#outcomeUnknown()}: when that is true, send
+     *                                  the same request again under that key rather than a new one
      */
     public AcceptedTask createTask(CreateTaskRequest request, String idempotencyKey) {
         return createTask(request, idempotencyKey, null);
@@ -889,9 +900,7 @@ public final class SpicyClient {
      *
      * @param request        the submission
      * @param idempotencyKey see {@link #createTask(CreateTaskRequest, String)}; {@code null}
-     *                       disables automatic retries for this call, and the retention header
-     *                       does not change that — shortening retention does not make a resend
-     *                       safe
+     *                       generates one and disables automatic retries for this call
      * @param retention      how long to keep this task's outputs and its stored request text;
      *                       {@code null} leaves the account setting in charge
      * @return the accepted task
@@ -904,15 +913,11 @@ public final class SpicyClient {
      */
     public AcceptedTask createTask(CreateTaskRequest request, String idempotencyKey, Duration retention) {
         Objects.requireNonNull(request, "request");
-        Map<String, String> idempotency = idempotencyHeaders(idempotencyKey);
-        Map<String, String> headers = new LinkedHashMap<>(idempotency);
-        headers.putAll(retentionHeaders(retention));
-        // The idempotency key decides whether this call may be retried automatically. Without
-        // one, retrying an "accepted but the response was lost" timeout means a second generation
-        // and a second charge. Only the key settles that — a retention header does not make a
-        // retry safe — which is why this reads idempotency rather than the merged headers.
-        return call("POST", "/jobs/createTask", request, headers, !idempotency.isEmpty(), requestTimeout,
-                AcceptedTask.class);
+        return createTask(request, SubmissionKey.of(idempotencyKey), retention);
+    }
+
+    private AcceptedTask createTask(CreateTaskRequest request, SubmissionKey key, Duration retention) {
+        return submit("/jobs/createTask", request, key, retentionHeaders(retention));
     }
 
     /**
@@ -942,10 +947,9 @@ public final class SpicyClient {
      * evaluated again, so a retry can legitimately cost a different amount or be refused outright.
      *
      * @param taskId         the terminal task to retry, which must have been created by this API key
-     * @param idempotencyKey optional key, scoped to this source task and the retry action; the same
-     *                       caveat as {@link #createTask(CreateTaskRequest, String)} applies, and
-     *                       {@code null} disables
-     *                       automatic retries
+     * @param idempotencyKey optional key, scoped to this source task and the retry action. As with
+     *                       {@link #createTask(CreateTaskRequest, String)}, {@code null} generates one
+     *                       and disables automatic retries, and a failure carries the key that was sent
      * @return the newly created task, carrying {@link AcceptedTask#sourceTask()}
      * @throws IllegalArgumentException when {@code taskId} is blank or the key is malformed
      * @throws SpicyApiException        with status 404 for an unknown or cross-key task, 402 when
@@ -955,8 +959,7 @@ public final class SpicyClient {
      */
     public AcceptedTask retryTask(String taskId, String idempotencyKey) {
         Map<String, Object> body = Map.of("taskId", Internal.requireText(taskId, "taskId"));
-        Map<String, String> headers = idempotencyHeaders(idempotencyKey);
-        return call("POST", "/jobs/retry", body, headers, !headers.isEmpty(), requestTimeout, AcceptedTask.class);
+        return submit("/jobs/retry", body, SubmissionKey.of(idempotencyKey), Map.of());
     }
 
     /**
@@ -1014,6 +1017,11 @@ public final class SpicyClient {
      * says succeeded while the artifact has no URL yet, and returning there would hand the caller a
      * success with nothing to read.
      *
+     * <p>A {@link SpicyException} from here says nothing about the task, which keeps running and is
+     * billed as usual, and carries its ID in {@link SpicyException#taskId()}. That includes an
+     * interrupt, which arrives as a {@link SpicyTransportException} with the thread's interrupt flag
+     * set.
+     *
      * @param taskId  the task to poll
      * @param timeout the local budget
      * @return the terminal record
@@ -1029,6 +1037,14 @@ public final class SpicyClient {
     public TaskRecord waitForTerminal(String taskId, Duration timeout) {
         String id = Internal.requireText(taskId, "taskId");
         Internal.requirePositive(timeout, "timeout");
+        try {
+            return poll(id, timeout);
+        } catch (SpicyException failure) {
+            throw failure.whileWaiting(id);
+        }
+    }
+
+    private TaskRecord poll(String id, Duration timeout) {
         Instant deadline = clock.instant().plus(timeout);
         long intervalMillis = initialPollInterval.toMillis();
         long ceilingMillis = maxPollInterval.toMillis();
@@ -1116,6 +1132,11 @@ public final class SpicyClient {
      * budget elapses the task is still running and still billable, and
      * {@link SpicyWaitTimeoutException#taskId()} is how it is found again.
      *
+     * <p>The same goes for every other failure: once the task is accepted each one carries
+     * {@link SpicyException#taskId()}, and before that {@link SpicyException#idempotencyKey()} and
+     * {@link SpicyException#outcomeUnknown()}. Use them instead of calling {@code run} again with a
+     * new key, which would pay a second time.
+     *
      * @param request        the submission
      * @param idempotencyKey see {@link #createTask(CreateTaskRequest, String)}
      * @return the terminal record
@@ -1154,8 +1175,10 @@ public final class SpicyClient {
      * @throws SpicyTransportException   when no usable response is obtained
      */
     public TaskRecord run(CreateTaskRequest request, String idempotencyKey, Duration retention) {
+        Objects.requireNonNull(request, "request");
         Instant startedAt = clock.instant();
-        AcceptedTask accepted = createTask(request, idempotencyKey, retention);
+        SubmissionKey key = SubmissionKey.of(idempotencyKey);
+        AcceptedTask accepted = createTask(request, key, retention);
         // Time spent creating the task comes out of the wait budget. Otherwise run's real
         // ceiling is "however long submission took, plus waitTimeout", while the caller believes
         // the ceiling is waitTimeout — and submission can be slow: it has its own requestTimeout
@@ -1166,10 +1189,14 @@ public final class SpicyClient {
         // held, so handing back a timeout without an id would leave a live charge untraceable. The
         // budget reported is the full waitTimeout, because that is the number the caller set.
         Duration remaining = waitTimeout.minus(Duration.between(startedAt, clock.instant()));
-        if (remaining.compareTo(MIN_POLL_BUDGET) < 0) {
-            throw new SpicyWaitTimeoutException(accepted.taskId(), waitTimeout, null);
+        try {
+            if (remaining.compareTo(MIN_POLL_BUDGET) < 0) {
+                throw new SpicyWaitTimeoutException(accepted.taskId(), waitTimeout, null);
+            }
+            return waitForTerminal(accepted.taskId(), remaining);
+        } catch (SpicyException failure) {
+            throw failure.afterAcceptance(accepted.taskId(), key.value());
         }
-        return waitForTerminal(accepted.taskId(), remaining);
     }
 
     // ── Media ───────────────────────────────────────────────────────────
@@ -1411,6 +1438,83 @@ public final class SpicyClient {
         return call("GET", path, null, Map.of(), true, timeout, TaskRecord.class);
     }
 
+    // One paid call. Every failure leaves here carrying the key it was sent under and what the attempts
+    // say about whether a task exists: a generated key that is not handed back would turn a resend
+    // into a second charge.
+    private AcceptedTask submit(String path, Object body, SubmissionKey key, Map<String, String> extraHeaders) {
+        Map<String, String> headers = new LinkedHashMap<>(extraHeaders);
+        headers.put("Idempotency-Key", key.value());
+        Submission submission = new Submission();
+        try {
+            // Only a caller's own key turns automatic retries on.
+            JsonNode data = callForData("POST", path, body, headers, key.fromCaller(), requestTimeout, submission);
+            String named = data.path("taskId").asText("");
+            if (named.isBlank()) {
+                named = submission.taskId;
+            } else {
+                submission.taskId = named;
+            }
+            AcceptedTask accepted = decode(data, AcceptedTask.class);
+            if (named.isBlank()) {
+                throw new SpicyProtocolException("the response to an accepted submission named no task", 200, null);
+            }
+            return new AcceptedTask(named, accepted.state(), accepted.estimatedCost(), accepted.deadlineAt(),
+                    accepted.sourceTaskId());
+        } catch (SpicyException failure) {
+            throw failure.duringSubmission(key.value(), redact(submission.taskId), submission.unknown);
+        }
+    }
+
+    /** The key one submission is sent under, and whether the caller chose it. */
+    private record SubmissionKey(String value, boolean fromCaller) {
+
+        static SubmissionKey of(String idempotencyKey) {
+            return idempotencyKey == null || idempotencyKey.isBlank()
+                    ? new SubmissionKey(UUID.randomUUID().toString(), false)
+                    : new SubmissionKey(requireIdempotencyKey(idempotencyKey), true);
+        }
+    }
+
+    // What one paid call has learned about its task so far, across every attempt: once one attempt may
+    // have created the task, a later refusal describes only that later attempt.
+    private static final class Submission {
+
+        private static final Pattern TASK_LOCATION =
+                Pattern.compile("/jobs/recordInfo[?](?:.*&)?taskId=([A-Za-z0-9_-]+)(?:[&#]|$)");
+
+        private boolean unknown;
+        // Written by the HTTP client's own thread, as soon as a success names the task in Location: a
+        // body that is lost afterwards does not lose the task with it.
+        private volatile String taskId = "";
+
+        void headersArrived(HttpResponse.ResponseInfo info) {
+            if (info.statusCode() / 100 == 2) {
+                Matcher named = TASK_LOCATION.matcher(info.headers().firstValue("Location").orElse(""));
+                if (named.find()) {
+                    taskId = named.group(1);
+                }
+            }
+        }
+    }
+
+    // Whether one attempt's answer proves that the attempt left nothing to pay for. Only the service
+    // itself can say so, which takes its complete envelope: a proxy's own error page, whatever its
+    // status, says nothing about what happened behind it. A 408 and every 5xx leave it open too, except
+    // for the two codes that settle it, and so does a 409 with Retry-After: an earlier request under the
+    // same key is still being processed and may be about to create the task.
+    private static boolean nothingOwed(HttpResponse<?> response, int code, JsonNode envelope) {
+        int status = response.statusCode();
+        if (envelope.path("msg").asText("").isEmpty() || envelope.path("request_id").asText("").isEmpty()
+                || (status == 409 && response.headers().firstValue("Retry-After").isPresent())) {
+            return false;
+        }
+        if (code == 50301 || code == 50302) {
+            return true;
+        }
+        int codeClass = code >= 10_000 ? code / 100 : code;
+        return codeClass / 100 == 4 && codeClass != 408 && (status == codeClass || status / 100 == 2);
+    }
+
     // Package-private so the asset namespaces share this one request pipeline: the same retries,
     // envelope checks and error mapping, rather than a second copy that drifts.
     <T> T call(String method, String path, Object body, Map<String, String> headers, boolean retryable,
@@ -1429,6 +1533,12 @@ public final class SpicyClient {
 
     private JsonNode callForData(String method, String path, Object body, Map<String, String> extraHeaders,
                                  boolean retryable, Duration timeout) {
+        return callForData(method, path, body, extraHeaders, retryable, timeout, new Submission());
+    }
+
+    // submission collects what the attempts say about the task of a paid call; no other call reads it.
+    private JsonNode callForData(String method, String path, Object body, Map<String, String> extraHeaders,
+                                 boolean retryable, Duration timeout, Submission submission) {
         String payload = serialize(body);
         Instant deadline = clock.instant().plus(timeout);
         SpicyException lastFailure = null;
@@ -1439,10 +1549,15 @@ public final class SpicyClient {
                 throw lastFailure == null ? new SpicyTimeoutException(timeout) : lastFailure;
             }
 
+            // A paid attempt may have created its task from the moment it is sent; only a clear answer
+            // takes that back, and only for this attempt.
+            boolean unknownBefore = submission.unknown;
+            String taskIdBefore = submission.taskId;
+            submission.unknown = true;
             HttpResponse<String> response;
             try {
                 response = http.send(buildRequest(method, path, payload, extraHeaders, remaining),
-                        BoundedResponseBody.handler(MAX_RESPONSE_BYTES));
+                        BoundedResponseBody.handler(MAX_RESPONSE_BYTES, submission::headersArrived));
             } catch (HttpTimeoutException timedOut) {
                 lastFailure = new SpicyTimeoutException(timeout);
                 if (!retryable || attempt == maxRetries) {
@@ -1497,6 +1612,10 @@ public final class SpicyClient {
             int code = envelope.path("code").asInt(0);
             String requestId = envelope.path("request_id").asText("");
             if (status / 100 != 2 || code != 200) {
+                if (nothingOwed(response, code, envelope)) {
+                    submission.unknown = unknownBefore;
+                    submission.taskId = taskIdBefore;
+                }
                 String message = envelope.path("msg").asText("the request failed with HTTP " + status);
                 SpicyApiException failure = new SpicyApiException(redact(message), status, code,
                         redact(requestId), retryAfterOf(response), redact(failureReason(envelope.get("data"))));
@@ -1651,13 +1770,6 @@ public final class SpicyClient {
             throw new IllegalArgumentException("retention must be a whole number of seconds");
         }
         return Map.of("X-Spicy-Retention", Long.toString(retention.toSeconds()));
-    }
-
-    private static Map<String, String> idempotencyHeaders(String idempotencyKey) {
-        if (idempotencyKey == null || idempotencyKey.isBlank()) {
-            return Map.of();
-        }
-        return Map.of("Idempotency-Key", requireIdempotencyKey(idempotencyKey));
     }
 
     static String requireIdempotencyKey(String idempotencyKey) {

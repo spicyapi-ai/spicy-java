@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- Nothing paid for gets lost when a call fails halfway. Every `SpicyException` from `createTask`,
+  `retryTask` and `run` carries `idempotencyKey()` and `outcomeUnknown()` (whether a task may exist
+  although the call failed), and every failure after the task was accepted, or of `waitForTerminal`,
+  carries `taskId()`. A damaged success response that still named the task carries it too. The
+  message and `remediation()` say how to get the task back. A `409` with `Retry-After` counts as
+  unknown: an earlier request with the same key is still being processed, so wait and resend under
+  that key.
+- `createTask`, `retryTask` and `run` without an idempotency key now generate one and send it. They
+  are still sent only once; the failure hands the key back, so that you can repeat the request
+  without paying twice.
+- `SpicyApiException` has constants for the `402` and `403` codes, and `permissionDenied()`.
+  `remediation()` tells the `403` cases apart.
+- `TaskRecord` has `errorReason()`, `funding()` (`TaskFunding`) and `billingRoute()`. The previous
+  constructors are kept. Code that takes the record apart with a record pattern has to add the three
+  components.
+- An accepted submission whose response names no task is now a `SpicyProtocolException` instead of an
+  `AcceptedTask` with a null ID. The ID is read from the `Location` header first.
+- An unreadable timestamp in a response is now a `SpicyProtocolException`, and in a callback a
+  `SpicyWebhookException`. Both used to escape as `IllegalArgumentException`.
+- The pinned contract follows the published one: new failure reasons for top-ups and checkout, and
+  the fields that come with them.
+
 ## 0.4.0
 
 - Decode embedding vectors and phrase-level transcript segments while retaining the previous constructors.

@@ -128,7 +128,8 @@ class TaskLifecycleTest {
 
             assertEquals(1, attempts.get(),
                     "a resend without a key can turn one lost response into a second paid generation");
-            assertFalse(server.last("createTask").hasHeader("Idempotency-Key"));
+            // The key was generated, and the failure hands it back so the caller can resend safely.
+            assertEquals(server.last("createTask").header("Idempotency-Key"), failure.idempotencyKey());
             assertEquals(50301, failure.businessCode());
             assertEquals(503, failure.httpStatus());
             assertEquals("req_503", failure.requestId());

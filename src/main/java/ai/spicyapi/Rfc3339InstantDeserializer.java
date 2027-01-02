@@ -3,6 +3,7 @@ package ai.spicyapi;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -27,7 +28,9 @@ final class Rfc3339InstantDeserializer extends JsonDeserializer<Instant> {
                 // suppressed - otherwise whoever debugs this sees only "not an Instant" and never
                 // learns it was not an offset form either.
                 plain.addSuppressed(withOffset);
-                throw new IOException("not an RFC 3339 timestamp: " + text, plain);
+                // Jackson's own exception type, or treeToValue reports it as an
+                // IllegalArgumentException, which no caller of this client expects.
+                throw JsonMappingException.from(parser, "not an RFC 3339 timestamp: " + text, plain);
             }
         }
     }

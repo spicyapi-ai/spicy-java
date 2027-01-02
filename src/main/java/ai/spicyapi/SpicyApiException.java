@@ -16,6 +16,21 @@ import java.util.Set;
  */
 public final class SpicyApiException extends SpicyException {
 
+    /** 402: the balance does not cover the estimate. Nothing was created. */
+    public static final int INSUFFICIENT_BALANCE = 40201;
+    /** 402: a spending limit set on the key or the account is used up. Nothing was created. */
+    public static final int SPEND_CAP_REACHED = 40202;
+    /** 403: this API key is limited to other models. */
+    public static final int MODEL_NOT_ALLOWED = 40301;
+    /** 403: the calling IP is not on this API key's allow list. */
+    public static final int IP_NOT_ALLOWED = 40302;
+    /** 403: the service is not available where the request came from. */
+    public static final int REGION_BLOCKED = 40303;
+    /** 403: the account has not confirmed that its owner is at least 18 years old. */
+    public static final int ADULT_CONFIRMATION_REQUIRED = 40309;
+    /** 403: the account's email address is not verified, so its keys cannot run models yet. */
+    public static final int EMAIL_NOT_VERIFIED = 40310;
+
     private static final long serialVersionUID = 1L;
 
     // HTTP statuses the transport may retry automatically. Retrying anything else just reproduces
@@ -155,8 +170,8 @@ public final class SpicyApiException extends SpicyException {
      *
      * <p>This answers "is the failure transient", which is not the same question as "is it safe
      * to resend". For task creation the second question is decided by the
-     * {@code Idempotency-Key}, which is why {@link SpicyClient#createTask(CreateTaskRequest, String)} only enables
-     * automatic retries when a key was supplied.
+     * {@code Idempotency-Key}: resend under {@link #idempotencyKey()}, never under a new one. A 402 or
+     * a 403 is never transient, because nothing changes until someone acts.
      *
      * @return true when an identical request could plausibly succeed later
      */
@@ -168,14 +183,46 @@ public final class SpicyApiException extends SpicyException {
     }
 
     /**
-     * What to do about this specific code, in one sentence.
+     * Whether the call was not permitted: HTTP 403, whatever the more specific reason.
+     *
+     * <p>{@link #businessCode()} tells the cases apart: {@link #MODEL_NOT_ALLOWED},
+     * {@link #IP_NOT_ALLOWED}, {@link #REGION_BLOCKED}, {@link #ADULT_CONFIRMATION_REQUIRED} and
+     * {@link #EMAIL_NOT_VERIFIED}. Any other value means the key lacks the permission this call needs,
+     * or the account cannot call the API right now.
+     *
+     * @return true when the call was not permitted
+     */
+    public boolean permissionDenied() {
+        return httpStatus == 403 || businessCode == 403 || businessCode / 100 == 403;
+    }
+
+    /**
+     * What to do about this specific failure, in a sentence or two.
      *
      * <p>Intended for logs and operator-facing messages. Programs should branch on
-     * {@link #businessCode()}.
+     * {@link #businessCode()}. When a submission may have created a task in spite of this failure, the
+     * advice is how to get that task back, whatever the code says.
      *
-     * @return one sentence describing the fix
+     * @return a short description of the fix
      */
     public String remediation() {
+        String recovery = recoveryAdvice();
+        if (recovery == null) {
+            return adviceForCode();
+        }
+        return outcomeUnknown() ? recovery : adviceForCode() + " " + recovery;
+    }
+
+    // A 409 that asks to wait, as opposed to a key that is bound to a different request.
+    final boolean stillProcessing() {
+        return httpStatus == 409 && retryAfter != null;
+    }
+
+    private String adviceForCode() {
+        if (stillProcessing()) {
+            return "An earlier request with this Idempotency-Key is still being processed. Wait for Retry-After, then "
+                    + "send the same request again under the same key.";
+        }
         // A reason is more specific than the code it rides on: an asset_library_full is a 400, and
         // the generic advice for a 400 or a 403 would point at the wrong fix.
         Optional<AssetErrorReason> known = assetErrorReason();
@@ -204,13 +251,23 @@ public final class SpicyApiException extends SpicyException {
             case 40004 -> "The request is valid but no deployment serves this exact parameter combination. "
                     + "Change the parameter named in the message and submit again; an unchanged retry fails "
                     + "identically.";
-            case 40201 -> "Insufficient balance. Add funds, then submit again.";
-            case 40202 -> "A spend cap was reached. Raise the cap or wait for the next window.";
-            case 40310 -> "The account has not verified its email address, so it cannot run models yet. Open "
+            case INSUFFICIENT_BALANCE -> "Insufficient balance. Add funds, then submit again.";
+            case SPEND_CAP_REACHED -> "A spend cap was reached. Raise the cap or wait for the next window.";
+            case MODEL_NOT_ALLOWED -> "This API key may not use this model. Allow the model in the key's settings, "
+                    + "or use another key.";
+            case IP_NOT_ALLOWED -> "The calling IP is not on this API key's allow list. Add it in the key's "
+                    + "settings, or call from an allowed address.";
+            case REGION_BLOCKED -> "The service is not available where this request came from. Retrying does not "
+                    + "help.";
+            case ADULT_CONFIRMATION_REQUIRED -> "The account has not confirmed that its owner is at least 18. "
+                    + "Confirm it in the account, then submit again.";
+            case EMAIL_NOT_VERIFIED -> "The account has not verified its email address, so it cannot run models yet. Open "
                     + "the verification link sent at sign-up, or send a new one from the Console; the same "
                     + "key starts working once the address is verified.";
             case 40901 -> "The quote expired or the request changed after it was quoted. Quote again and send "
-                    + "the new quoteId and expectedCost.";
+                    + "the new quoteId and expectedCost under the same Idempotency-Key.";
+            case 42901 -> "Too many tasks are running on this account. Wait for Retry-After or for a task to "
+                    + "finish, then send the same request again under the same Idempotency-Key.";
             case 50301 -> "This model has no usable deployment or effective price at the moment. Back off and "
                     + "retry, or select another model.";
             case 50302 -> "A synchronous generation failed upstream and the charge was already refunded. Retry "
@@ -218,14 +275,16 @@ public final class SpicyApiException extends SpicyException {
             case 503 -> "A dependency is temporarily unavailable. Honour Retry-After, then retry.";
             default -> switch (httpStatus) {
                 case 401 -> "The API key is missing, malformed, expired or revoked.";
-                case 403 -> "Account, model, key, IP or region authorization failed.";
+                case 403 -> "This API key lacks the permission this call needs, or the account cannot call the "
+                        + "API right now.";
                 case 404 -> "No such resource for this account and API key; the two cases are deliberately "
                         + "indistinguishable.";
                 case 409 -> "This Idempotency-Key is already bound to a different request, or belongs to another "
                         + "API key. Use a fresh key for a genuinely new request.";
                 case 413 -> "The request body exceeds the accepted size. Upload large media through the upload "
                         + "endpoints instead of inlining it.";
-                case 429 -> "Rate limited. Wait for Retry-After, then retry.";
+                case 429 -> "Rate limited. Wait for Retry-After, then retry; a submission keeps the same "
+                        + "Idempotency-Key.";
                 default -> "Quote request_id to support if this persists.";
             };
         };
@@ -247,6 +306,6 @@ public final class SpicyApiException extends SpicyException {
         if (reason != null) {
             out.append(" reason=").append(reason);
         }
-        return out.append(": ").append(getMessage()).append(" -> ").append(remediation()).toString();
+        return out.append(": ").append(originalMessage()).append(" -> ").append(remediation()).toString();
     }
 }
