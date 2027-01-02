@@ -64,7 +64,8 @@ public final class SpicyAssets {
      * call's own transport retries safe: they all carry the same key, so a save whose response was
      * lost is answered from the first attempt instead of being stored twice. Saving the same source
      * again returns the asset you already have and uses no extra space. A task output that has expired
-     * or was deleted can no longer be saved: that fails with status 410 and business code 404.
+     * or was deleted can no longer be saved: that fails with business code 404, and with status 410 until
+     * the file has been cleaned up or 404 after that.
      *
      * @param request what to save, and from where
      * @return the saved, or already saved, asset

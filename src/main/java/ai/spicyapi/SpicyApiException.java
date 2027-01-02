@@ -252,10 +252,12 @@ public final class SpicyApiException extends SpicyException {
                         + "Choose another name.";
             };
         }
-        // A file that is gone shares its code with an ordinary 404; only the status tells them apart.
-        if (httpStatus == 410 && businessCode == 404) {
+        // A file that is gone shares its code with an ordinary 404; only the status tells them apart. Left
+        // out when a task is already known or possible: running it again could then pay for a second one.
+        if (httpStatus == 410 && businessCode == 404 && recoveryAdvice() == null) {
             return "The file existed, but it has expired or was deleted. Resending does not help: run the task again "
-                    + "to get a new file, and download it or save it to the asset library before it expires.";
+                    + "under a new Idempotency-Key to get a new file, and download it or save it to the asset library "
+                    + "before it expires.";
         }
         return switch (businessCode) {
             case 40003 -> "The stored bytes, media type or file signature do not match the upload ticket. "

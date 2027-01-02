@@ -551,8 +551,18 @@ class PaidCallRecoveryTest {
                     () -> server.client().createTask(REQUEST, KEY));
             assertFalse(gone.transientFailure());
             assertTrue(gone.remediation().contains("Resending does not help"), gone.remediation());
-            assertTrue(gone.remediation().contains("run the task again"), gone.remediation());
+            assertTrue(gone.remediation().contains("run the task again under a new Idempotency-Key"),
+                    gone.remediation());
             assertFalse(gone.remediation().contains(KEY), gone.remediation());
+        }
+        // While waiting, the task is known and billed, so running it again would pay for a second one.
+        for (Answer answer : List.of(refuse(410, 404), body(410, "{\"code\":404,\"msg\":\"gone\"}"))) {
+            try (StubServer server = new StubServer().on(RECORD, answers(new AtomicInteger(), answer))) {
+                SpicyApiException waiting = assertThrows(SpicyApiException.class,
+                        () -> server.client().waitForTerminal("job_1"));
+                assertTrue(waiting.remediation().contains("do not submit it again"), waiting.remediation());
+                assertFalse(waiting.remediation().contains("run the task again"), waiting.remediation());
+            }
         }
         String missing = new SpicyApiException("x", 404, 404, "r", null).remediation();
         assertTrue(missing.startsWith("No such resource"), missing);

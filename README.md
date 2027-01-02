@@ -340,7 +340,7 @@ status alone cannot tell you what to do:
 | `40303` | the service is not available in this region | nothing to retry |
 | `40309` | the input reuses an age-gated example file from a model page, and the account has not confirmed that its holder is an adult | confirm it once on the SpicyAPI website (open that model's page and view the blurred example), then resend; or use your own file |
 | `40310` | the account has not verified its email address | open the verification link; the same key then works |
-| `404` with HTTP `410` | the file existed, but has expired or was deleted; `httpStatus()` tells it from an ordinary `404` | resending does not help: run the task again, and download or save outputs before they expire |
+| `404` with HTTP `410` | the file existed, but has expired or was deleted; `httpStatus()` tells it from an ordinary `404` | resending does not help: run the task again under a new idempotency key, and download or save outputs before they expire |
 | `40901` | the price moved before the task was created | quote again, keep the same idempotency key |
 | `409` | with `Retry-After`: an earlier request with this key is still being processed; without: the key belongs to a different request | wait, then resend with the same key; for a genuinely new request use a new key |
 | `429` | too many requests | wait for `Retry-After`, then resend with the same idempotency key |
@@ -359,6 +359,9 @@ reason, message and advice on one line for a log record. Quote `requestId()` to 
 The `402` and `403` codes have constants on `SpicyApiException`, such as `INSUFFICIENT_BALANCE` and
 `MODEL_NOT_ALLOWED`, and `permissionDenied()` is true for every `403` code. Neither is ever retried
 for you: nothing changes until someone acts.
+
+Once an expired file has been cleaned up, it answers a plain `404` instead of HTTP `410`. Read the
+task to tell it from a wrong ID: a `contentState()` of `expired` or `purged` means the file is gone.
 
 ## When a call fails halfway
 
