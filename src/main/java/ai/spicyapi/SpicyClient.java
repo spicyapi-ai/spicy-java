@@ -512,7 +512,9 @@ public final class SpicyClient {
          *
          * <p>An unchecked exception it throws reaches the caller unchanged. When that interrupts a paid
          * call, {@link Throwable#getSuppressed()} holds a {@link SpicyException} with the idempotency key
-         * and, once the task was accepted, its ID.
+         * and, once the task was accepted, its ID. Read the last one: an exception object that is thrown
+         * more than once keeps those of earlier calls as well. An exception that disables suppression
+         * carries none, so pass your own idempotency key when you supply a client.
          *
          * @param httpClient the client to use
          * @return this builder
