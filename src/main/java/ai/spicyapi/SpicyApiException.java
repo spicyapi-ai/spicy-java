@@ -254,7 +254,8 @@ public final class SpicyApiException extends SpicyException {
         }
         // A file that is gone shares its code with an ordinary 404; only the status tells them apart. Left
         // out when a task is already known or possible: running it again could then pay for a second one.
-        if (httpStatus == 410 && businessCode == 404 && recoveryAdvice() == null) {
+        // Without a request ID it was not the platform that answered.
+        if (httpStatus == 410 && businessCode == 404 && !requestId.isEmpty() && recoveryAdvice() == null) {
             return "The file existed, but it has expired or was deleted. Resending does not help: run the task again "
                     + "under a new Idempotency-Key to get a new file, and download it or save it to the asset library "
                     + "before it expires.";

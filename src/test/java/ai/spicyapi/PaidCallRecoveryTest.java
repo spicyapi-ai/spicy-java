@@ -564,6 +564,9 @@ class PaidCallRecoveryTest {
                 assertFalse(waiting.remediation().contains("run the task again"), waiting.remediation());
             }
         }
+        // Without a request ID it was not the service that answered, so nothing is known about the file.
+        String proxy = new SpicyApiException("x", 410, 404, "", null).remediation();
+        assertFalse(proxy.contains("run the task again"), proxy);
         String missing = new SpicyApiException("x", 404, 404, "r", null).remediation();
         assertTrue(missing.startsWith("No such resource"), missing);
     }
