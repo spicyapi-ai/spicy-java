@@ -8,7 +8,8 @@
   carries `taskId()`. A damaged success response that still named the task carries it too. The
   message and `remediation()` say how to get the task back. A `409` with `Retry-After` counts as
   unknown: an earlier request with the same key is still being processed, so wait and resend under
-  that key.
+  that key. An unchecked exception thrown by a supplied `HttpClient` keeps its type and carries a
+  `SpicyException` with these details among its suppressed exceptions.
 - `createTask`, `retryTask` and `run` without an idempotency key now generate one and send it. They
   are still sent only once; the failure hands the key back, so that you can repeat the request
   without paying twice.

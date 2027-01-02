@@ -183,7 +183,8 @@ public final class SpicyApiException extends SpicyException {
     }
 
     /**
-     * Whether the call was not permitted: HTTP 403, whatever the more specific reason.
+     * Whether the service did not permit the call: 403 and every 403xx code. A 403 from a proxy has no
+     * business code and does not count.
      *
      * <p>{@link #businessCode()} tells the cases apart: {@link #MODEL_NOT_ALLOWED},
      * {@link #IP_NOT_ALLOWED}, {@link #REGION_BLOCKED}, {@link #ADULT_CONFIRMATION_REQUIRED} and
@@ -193,7 +194,7 @@ public final class SpicyApiException extends SpicyException {
      * @return true when the call was not permitted
      */
     public boolean permissionDenied() {
-        return httpStatus == 403 || businessCode == 403 || businessCode / 100 == 403;
+        return businessCode == 403 || businessCode / 100 == 403;
     }
 
     /**
@@ -275,8 +276,11 @@ public final class SpicyApiException extends SpicyException {
             case 503 -> "A dependency is temporarily unavailable. Honour Retry-After, then retry.";
             default -> switch (httpStatus) {
                 case 401 -> "The API key is missing, malformed, expired or revoked.";
-                case 403 -> "This API key lacks the permission this call needs, or the account cannot call the "
-                        + "API right now.";
+                case 403 -> businessCode == 0
+                        ? "Something between this client and the API refused the request, such as a proxy or a "
+                                + "firewall. Check the network path."
+                        : "This API key lacks the permission this call needs, or the account cannot call the "
+                                + "API right now.";
                 case 404 -> "No such resource for this account and API key; the two cases are deliberately "
                         + "indistinguishable.";
                 case 409 -> "This Idempotency-Key is already bound to a different request, or belongs to another "

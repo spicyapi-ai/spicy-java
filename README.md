@@ -356,8 +356,8 @@ message.
 reason, message and advice on one line for a log record. Quote `requestId()` to support.
 
 The `402` and `403` codes have constants on `SpicyApiException`, such as `INSUFFICIENT_BALANCE` and
-`MODEL_NOT_ALLOWED`, and `permissionDenied()` is true for every `403`. Neither is ever retried for
-you: nothing changes until someone acts.
+`MODEL_NOT_ALLOWED`, and `permissionDenied()` is true for every `403` code. Neither is ever retried
+for you: nothing changes until someone acts.
 
 ## When a call fails halfway
 

@@ -2,14 +2,22 @@ package ai.spicyapi;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpExchange;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.net.Authenticator;
+import java.net.CookieHandler;
+import java.net.ProxySelector;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -18,8 +26,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
@@ -116,6 +128,11 @@ class PaidCallRecoveryTest {
             new Case("2xx without a task ID", 0, true, "", 1, body(202, StubServer.envelope("{\"state\":\"queued\"}"))),
             new Case("2xx with one unreadable field", 0, true, "job_1", 1,
                     body(202, StubServer.envelope("{\"deadlineAt\":\"soon\",\"taskId\":\"job_1\"}"))),
+            new Case("2xx carrying a refusal", 2, true, "job_1", 1,
+                    located(200, "{\"code\":401,\"msg\":\"refused\",\"request_id\":\"r\"}")),
+            new Case("2xx carrying a refusal and naming nothing", 2, true, "", 1, refuse(200, 40301)),
+            new Case("2xx carrying a refund", 2, true, "job_1", 1,
+                    located(200, "{\"code\":50302,\"msg\":\"refunded\",\"request_id\":\"r\"}")),
             new Case("Location on a failure", 0, true, "", 1,
                     located(500, "{\"code\":500,\"msg\":\"failed\",\"request_id\":\"r\"}")),
 
@@ -197,6 +214,122 @@ class PaidCallRecoveryTest {
                     }
                 }))));
         return tests;
+    }
+
+    @Test
+    @DisplayName("a submission lost on a reused connection is not resent behind the caller's back")
+    void lostOnAReusedConnection() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        try (StubServer server = new StubServer().onData(RECORD, RUNNING)
+                .on(CREATE, answers(calls, DROP, refuse(401, 401)))) {
+            SpicyClient client = server.client();
+            client.getTask("job_1");
+            SpicyException failure = assertThrows(SpicyException.class, () -> client.createTask(REQUEST, null));
+            assertEquals(1, calls.get());
+            assertTrue(failure.outcomeUnknown());
+        }
+    }
+
+    @Test
+    @DisplayName("an exception of a supplied HttpClient keeps its type and carries the way back to the task")
+    void suppliedClientThrows() throws Exception {
+        AtomicInteger creates = new AtomicInteger();
+        try (StubServer server = new StubServer().onData(RECORD, RUNNING)
+                .on(CREATE, answers(creates, body(202, StubServer.envelope(ACCEPTED))))) {
+            for (String failing : List.of("createTask", "recordInfo")) {
+                IllegalStateException thrown = new IllegalStateException("executor is gone");
+                SpicyClient client = server.clientBuilder().httpClient(new FailingHttpClient(failing, thrown)).build();
+                assertSame(thrown, assertThrows(IllegalStateException.class, () -> client.run(REQUEST, null)));
+
+                assertEquals(1, thrown.getSuppressed().length);
+                SpicyException details = assertInstanceOf(SpicyException.class, thrown.getSuppressed()[0]);
+                assertEquals(server.last("createTask").header("Idempotency-Key"), details.idempotencyKey());
+                boolean submitting = failing.equals("createTask");
+                assertEquals(submitting ? "" : "job_1", details.taskId());
+                assertEquals(submitting, details.outcomeUnknown());
+            }
+            assertEquals(2, creates.get());
+        }
+    }
+
+    /** Delivers every request, then throws for the ones whose path contains {@code failing}. */
+    private static final class FailingHttpClient extends HttpClient {
+
+        private final HttpClient real = HttpClient.newHttpClient();
+        private final String failing;
+        private final RuntimeException thrown;
+
+        FailingHttpClient(String failing, RuntimeException thrown) {
+            this.failing = failing;
+            this.thrown = thrown;
+        }
+
+        @Override
+        public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler)
+                throws IOException, InterruptedException {
+            if (request.uri().getPath().contains(failing)) {
+                real.send(request, HttpResponse.BodyHandlers.discarding());
+                throw thrown;
+            }
+            return real.send(request, handler);
+        }
+
+        @Override
+        public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request,
+                                                                HttpResponse.BodyHandler<T> handler) {
+            return real.sendAsync(request, handler);
+        }
+
+        @Override
+        public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request,
+                HttpResponse.BodyHandler<T> handler, HttpResponse.PushPromiseHandler<T> push) {
+            return real.sendAsync(request, handler, push);
+        }
+
+        @Override
+        public Optional<CookieHandler> cookieHandler() {
+            return real.cookieHandler();
+        }
+
+        @Override
+        public Optional<Duration> connectTimeout() {
+            return real.connectTimeout();
+        }
+
+        @Override
+        public Redirect followRedirects() {
+            return real.followRedirects();
+        }
+
+        @Override
+        public Optional<ProxySelector> proxy() {
+            return real.proxy();
+        }
+
+        @Override
+        public SSLContext sslContext() {
+            return real.sslContext();
+        }
+
+        @Override
+        public SSLParameters sslParameters() {
+            return real.sslParameters();
+        }
+
+        @Override
+        public Optional<Authenticator> authenticator() {
+            return real.authenticator();
+        }
+
+        @Override
+        public Version version() {
+            return real.version();
+        }
+
+        @Override
+        public Optional<Executor> executor() {
+            return real.executor();
+        }
     }
 
     @Test
@@ -360,6 +493,10 @@ class PaidCallRecoveryTest {
             assertFalse(refused.transientFailure());
         }
         assertTrue(new SpicyApiException("x", 409, 40901, "r", null).remediation().contains("same Idempotency-Key"));
+        // JSON from a proxy, without a business code, says nothing about what the key may do.
+        SpicyApiException proxy = new SpicyApiException("blocked", 403, 0, "", null);
+        assertFalse(proxy.permissionDenied());
+        assertFalse(proxy.remediation().contains("permission"), proxy.remediation());
     }
 
     @Test

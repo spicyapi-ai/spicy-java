@@ -510,6 +510,10 @@ public final class SpicyClient {
          * <p>Configure it with redirects disabled. A followed redirect re-sends the
          * {@code Authorization} header to a host named by the response.
          *
+         * <p>An unchecked exception it throws reaches the caller unchanged. When that interrupts a paid
+         * call, {@link Throwable#getSuppressed()} holds a {@link SpicyException} with the idempotency key
+         * and, once the task was accepted, its ID.
+         *
          * @param httpClient the client to use
          * @return this builder
          */
@@ -1196,6 +1200,9 @@ public final class SpicyClient {
             return waitForTerminal(accepted.taskId(), remaining);
         } catch (SpicyException failure) {
             throw failure.afterAcceptance(accepted.taskId(), key.value());
+        } catch (RuntimeException failure) {
+            failure.addSuppressed(wayBack(failure).afterAcceptance(accepted.taskId(), key.value()));
+            throw failure;
         }
     }
 
@@ -1462,7 +1469,19 @@ public final class SpicyClient {
                     accepted.sourceTaskId());
         } catch (SpicyException failure) {
             throw failure.duringSubmission(key.value(), redact(submission.taskId), submission.unknown);
+        } catch (RuntimeException failure) {
+            if (submission.unknown) {
+                failure.addSuppressed(wayBack(failure)
+                        .duringSubmission(key.value(), redact(submission.taskId), true));
+            }
+            throw failure;
         }
+    }
+
+    // A supplied HttpClient can throw anything. Its exception reaches the caller as it is, because the
+    // type is the caller's own, and brings this one along for the key and the task.
+    private static SpicyException wayBack(RuntimeException failure) {
+        return new SpicyTransportException("the call ended with " + failure.getClass().getName());
     }
 
     /** The key one submission is sent under, and whether the caller chose it. */
@@ -1498,21 +1517,21 @@ public final class SpicyClient {
     }
 
     // Whether one attempt's answer proves that the attempt left nothing to pay for. Only the service
-    // itself can say so, which takes its complete envelope: a proxy's own error page, whatever its
-    // status, says nothing about what happened behind it. A 408 and every 5xx leave it open too, except
-    // for the two codes that settle it, and so does a 409 with Retry-After: an earlier request under the
-    // same key is still being processed and may be about to create the task.
+    // itself can say so, which takes its complete envelope under the matching HTTP status: a proxy's own
+    // error page says nothing about what happened behind it, and a 2xx that carries a refusal contradicts
+    // itself. A 408 and every 5xx leave it open too, except for the two codes that settle it, and so does
+    // a 409 with Retry-After: an earlier request under the same key is still being processed and may be
+    // about to create the task.
     private static boolean nothingOwed(HttpResponse<?> response, int code, JsonNode envelope) {
         int status = response.statusCode();
         if (envelope.path("msg").asText("").isEmpty() || envelope.path("request_id").asText("").isEmpty()
                 || (status == 409 && response.headers().firstValue("Retry-After").isPresent())) {
             return false;
         }
-        if (code == 50301 || code == 50302) {
-            return true;
+        if (status != (code >= 10_000 ? code / 100 : code)) {
+            return false;
         }
-        int codeClass = code >= 10_000 ? code / 100 : code;
-        return codeClass / 100 == 4 && codeClass != 408 && (status == codeClass || status / 100 == 2);
+        return code == 50301 || code == 50302 || (status / 100 == 4 && status != 408);
     }
 
     // Package-private so the asset namespaces share this one request pipeline: the same retries,
@@ -1549,6 +1568,7 @@ public final class SpicyClient {
                 throw lastFailure == null ? new SpicyTimeoutException(timeout) : lastFailure;
             }
 
+            HttpRequest request = buildRequest(method, path, payload, extraHeaders, remaining);
             // A paid attempt may have created its task from the moment it is sent; only a clear answer
             // takes that back, and only for this attempt.
             boolean unknownBefore = submission.unknown;
@@ -1556,7 +1576,7 @@ public final class SpicyClient {
             submission.unknown = true;
             HttpResponse<String> response;
             try {
-                response = http.send(buildRequest(method, path, payload, extraHeaders, remaining),
+                response = http.send(request,
                         BoundedResponseBody.handler(MAX_RESPONSE_BYTES, submission::headersArrived));
             } catch (HttpTimeoutException timedOut) {
                 lastFailure = new SpicyTimeoutException(timeout);
