@@ -1409,7 +1409,8 @@ public final class SpicyClient {
      * @param taskId the task that produced the output
      * @return the download ticket
      * @throws IllegalArgumentException when {@code taskId} is blank
-     * @throws SpicyApiException        with status 404 when the task is not visible to this key
+     * @throws SpicyApiException        with status 404 when the task is not visible to this key, or
+     *                                  status 410 when the output has expired or was deleted
      * @throws SpicyTransportException  when no usable response is obtained
      */
     public DownloadTicket createDownloadUrl(String taskId) {
@@ -1422,12 +1423,17 @@ public final class SpicyClient {
      * <p>Free. Assets already arrive with usable URLs on the task record, so this exists to refresh
      * one that has expired, or to select a specific output by key.
      *
+     * <p>An output whose retention has ended, or that was deleted, fails with status 410 and business
+     * code 404. Once the file has been cleaned up it is an ordinary 404, and
+     * {@link TaskRecord#contentState()} is {@code expired} or {@code purged}. Either way, run the task
+     * again to get a new file.
+     *
      * @param taskId the task that produced the output
      * @param key    the asset key from {@link TaskAsset#key()}, or {@code null} for the first output
      * @return the download ticket
      * @throws IllegalArgumentException when {@code taskId} is blank
      * @throws SpicyApiException        with status 404 when the task or key is not visible to this
-     *                                  key
+     *                                  key, or status 410 when the output has expired or was deleted
      * @throws SpicyTransportException  when no usable response is obtained
      */
     public DownloadTicket createDownloadUrl(String taskId, String key) {
@@ -1523,14 +1529,16 @@ public final class SpicyClient {
     // error page says nothing about what happened behind it, and a 2xx that carries a refusal contradicts
     // itself. A 408 and every 5xx leave it open too, except for the two codes that settle it, and so does
     // a 409 with Retry-After: an earlier request under the same key is still being processed and may be
-    // about to create the task.
+    // about to create the task. One refusal has no code of its own: a file that is gone is a 410 with
+    // code 404.
     private static boolean nothingOwed(HttpResponse<?> response, int code, JsonNode envelope) {
         int status = response.statusCode();
         if (envelope.path("msg").asText("").isEmpty() || envelope.path("request_id").asText("").isEmpty()
                 || (status == 409 && response.headers().firstValue("Retry-After").isPresent())) {
             return false;
         }
-        if (status != (code >= 10_000 ? code / 100 : code)) {
+        boolean fileGone = status == 410 && code == 404;
+        if (status != (code >= 10_000 ? code / 100 : code) && !fileGone) {
             return false;
         }
         return code == 50301 || code == 50302 || (status / 100 == 4 && status != 408);

@@ -23,7 +23,13 @@
 - An unreadable timestamp in a response is now a `SpicyProtocolException`, and in a callback a
   `SpicyWebhookException`. Both used to escape as `IllegalArgumentException`.
 - The pinned contract follows the published one: new failure reasons for top-ups and checkout, and
-  the fields that come with them.
+  the fields that come with them; code `40309`; and HTTP `410` with code `404` for a file that has
+  expired or was deleted.
+- A paid call answered with that `410` is a clear refusal: `outcomeUnknown()` is `false` and the
+  message no longer suggests sending the request again. `remediation()` says to run the task again.
+- The docs and the `remediation()` of `ADULT_CONFIRMATION_REQUIRED` (`40309`) now say when it happens:
+  the input reuses an age-gated example file from a model page, and the account has not confirmed that
+  its holder is an adult.
 
 ## 0.4.0
 

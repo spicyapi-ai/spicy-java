@@ -154,7 +154,15 @@ class PaidCallRecoveryTest {
             new Case("no deployment", 1, false, "", 2, refuse(503, 50301)),
             new Case("failed and refunded", 2, false, "", 1, refuse(503, 50302)),
 
+            // A file that is gone is the one refusal whose code, 404, is not its HTTP status, 410.
+            new Case("410 file gone", 2, false, "", 1, refuse(410, 404)),
+            new Case("a proxy's own 410", 2, true, "", 1, body(410, "<html>gone</html>")),
+            new Case("a proxy's own JSON 410", 2, true, "", 1, body(410, "{\"code\":404,\"msg\":\"gone\"}")),
+            new Case("410 with another code", 2, true, "", 1, refuse(410, 400)),
+            new Case("404 code under another status", 2, true, "", 1, refuse(400, 404)),
+
             // The refusal speaks for its own attempt only: the one before it may have created the task.
+            new Case("dropped, then 410", 1, true, "", 2, DROP, refuse(410, 404)),
             new Case("dropped, then 401", 1, true, "", 2, DROP, refuse(401, 401)),
             new Case("500, then 402", 1, true, "", 2, refuse(500, 500), refuse(402, 40201)),
             new Case("cut off, then 403", 1, true, "job_1", 2, CUT_OFF, refuse(403, 40302)),
@@ -478,7 +486,7 @@ class PaidCallRecoveryTest {
                 SpicyApiException.MODEL_NOT_ALLOWED, "may not use this model",
                 SpicyApiException.IP_NOT_ALLOWED, "allow list",
                 SpicyApiException.REGION_BLOCKED, "where this request came from",
-                SpicyApiException.ADULT_CONFIRMATION_REQUIRED, "at least 18",
+                SpicyApiException.ADULT_CONFIRMATION_REQUIRED, "age-gated example file",
                 SpicyApiException.EMAIL_NOT_VERIFIED, "email address",
                 403, "lacks the permission");
         advice.forEach((code, text) -> {
@@ -497,6 +505,57 @@ class PaidCallRecoveryTest {
         SpicyApiException proxy = new SpicyApiException("blocked", 403, 0, "", null);
         assertFalse(proxy.permissionDenied());
         assertFalse(proxy.remediation().contains("permission"), proxy.remediation());
+    }
+
+    @Test
+    @DisplayName("a refusal only the account holder can clear is sent once and keeps the answer")
+    void accountConfirmations() throws Exception {
+        String reason = "adult_confirmation_required";
+        // The service names no reason for these two today; one it does send is passed through unchanged.
+        Map<String, Integer> answers = Map.of(
+                "{\"code\":40309,\"msg\":\"refused\",\"request_id\":\"req_1\"}", 40309,
+                "{\"code\":40309,\"msg\":\"refused\",\"request_id\":\"req_1\",\"data\":{\"reason\":\"" + reason + "\"}}",
+                40309,
+                "{\"code\":40310,\"msg\":\"refused\",\"request_id\":\"req_1\"}", 40310);
+        for (Map.Entry<String, Integer> answer : answers.entrySet()) {
+            for (BiFunction<SpicyClient, String, Object> submit : PAID_CALLS.values()) {
+                AtomicInteger calls = new AtomicInteger();
+                try (StubServer server = new StubServer().on(CREATE, answers(calls, body(403, answer.getKey())))
+                        .on(RETRY, answers(calls, body(403, answer.getKey())))) {
+                    SpicyClient client = server.clientBuilder().maxRetries(3).build();
+                    SpicyApiException refused =
+                            assertThrows(SpicyApiException.class, () -> submit.apply(client, KEY));
+
+                    assertEquals(1, calls.get());
+                    assertEquals(403, refused.httpStatus());
+                    assertEquals(answer.getValue(), refused.businessCode());
+                    assertEquals("refused", refused.getMessage());
+                    assertEquals("req_1", refused.requestId());
+                    assertEquals(answer.getKey().contains(reason) ? Optional.of(reason) : Optional.empty(),
+                            refused.reason());
+                    assertFalse(refused.transientFailure());
+                    assertFalse(refused.outcomeUnknown());
+                }
+            }
+        }
+        String advice = new SpicyApiException("x", 403, 40309, "r", null).remediation();
+        assertTrue(advice.contains("view the blurred example"), advice);
+        assertTrue(advice.contains("use your own file"), advice);
+    }
+
+    @Test
+    @DisplayName("a 410 advises a new run instead of a resend, and leaves the advice for a 404 alone")
+    void adviceForAFileThatIsGone() throws Exception {
+        try (StubServer server = new StubServer().on(CREATE, answers(new AtomicInteger(), refuse(410, 404)))) {
+            SpicyApiException gone = assertThrows(SpicyApiException.class,
+                    () -> server.client().createTask(REQUEST, KEY));
+            assertFalse(gone.transientFailure());
+            assertTrue(gone.remediation().contains("Resending does not help"), gone.remediation());
+            assertTrue(gone.remediation().contains("run the task again"), gone.remediation());
+            assertFalse(gone.remediation().contains(KEY), gone.remediation());
+        }
+        String missing = new SpicyApiException("x", 404, 404, "r", null).remediation();
+        assertTrue(missing.startsWith("No such resource"), missing);
     }
 
     @Test

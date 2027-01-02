@@ -63,7 +63,8 @@ public final class SpicyAssets {
      * <p>The service requires the key on every save. Generating one per call also makes this
      * call's own transport retries safe: they all carry the same key, so a save whose response was
      * lost is answered from the first attempt instead of being stored twice. Saving the same source
-     * again returns the asset you already have and uses no extra space.
+     * again returns the asset you already have and uses no extra space. A task output that has expired
+     * or was deleted can no longer be saved: that fails with status 410 and business code 404.
      *
      * @param request what to save, and from where
      * @return the saved, or already saved, asset

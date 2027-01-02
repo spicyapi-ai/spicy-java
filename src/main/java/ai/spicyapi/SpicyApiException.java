@@ -26,7 +26,12 @@ public final class SpicyApiException extends SpicyException {
     public static final int IP_NOT_ALLOWED = 40302;
     /** 403: the service is not available where the request came from. */
     public static final int REGION_BLOCKED = 40303;
-    /** 403: the account has not confirmed that its owner is at least 18 years old. */
+    /**
+     * 403: the input reuses an age-gated example file from a model page, and the account has not confirmed
+     * that its holder is an adult. Nothing was created or charged. Confirm it once on the SpicyAPI website
+     * (open that model's page and view the blurred example), then send the same request again, or use your
+     * own file.
+     */
     public static final int ADULT_CONFIRMATION_REQUIRED = 40309;
     /** 403: the account's email address is not verified, so its keys cannot run models yet. */
     public static final int EMAIL_NOT_VERIFIED = 40310;
@@ -171,7 +176,8 @@ public final class SpicyApiException extends SpicyException {
      * <p>This answers "is the failure transient", which is not the same question as "is it safe
      * to resend". For task creation the second question is decided by the
      * {@code Idempotency-Key}: resend under {@link #idempotencyKey()}, never under a new one. A 402 or
-     * a 403 is never transient, because nothing changes until someone acts.
+     * a 403 is never transient, because nothing changes until someone acts, and neither is a 410: the
+     * file is gone for good.
      *
      * @return true when an identical request could plausibly succeed later
      */
@@ -246,6 +252,11 @@ public final class SpicyApiException extends SpicyException {
                         + "Choose another name.";
             };
         }
+        // A file that is gone shares its code with an ordinary 404; only the status tells them apart.
+        if (httpStatus == 410 && businessCode == 404) {
+            return "The file existed, but it has expired or was deleted. Resending does not help: run the task again "
+                    + "to get a new file, and download it or save it to the asset library before it expires.";
+        }
         return switch (businessCode) {
             case 40003 -> "The stored bytes, media type or file signature do not match the upload ticket. "
                     + "Request a fresh ticket and upload the file again; repeating the commit cannot fix it.";
@@ -260,8 +271,10 @@ public final class SpicyApiException extends SpicyException {
                     + "settings, or call from an allowed address.";
             case REGION_BLOCKED -> "The service is not available where this request came from. Retrying does not "
                     + "help.";
-            case ADULT_CONFIRMATION_REQUIRED -> "The account has not confirmed that its owner is at least 18. "
-                    + "Confirm it in the account, then submit again.";
+            case ADULT_CONFIRMATION_REQUIRED -> "The input reuses an age-gated example file from a model page, and the "
+                    + "account has not confirmed that its holder is an adult. Confirm it once on the SpicyAPI website "
+                    + "(open that model's page and view the blurred example), then send the same request again, or "
+                    + "use your own file.";
             case EMAIL_NOT_VERIFIED -> "The account has not verified its email address, so it cannot run models yet. Open "
                     + "the verification link sent at sign-up, or send a new one from the Console; the same "
                     + "key starts working once the address is verified.";

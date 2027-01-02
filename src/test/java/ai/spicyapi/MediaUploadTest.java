@@ -267,4 +267,23 @@ class MediaUploadTest {
                     "no key means the first output, and an empty key is not sent");
         }
     }
+
+    @Test
+    @DisplayName("a download URL for an output that is gone is a 410 with code 404, and is not retried")
+    void downloadUrlForAnOutputThatIsGone() throws Exception {
+        try (StubServer server = new StubServer().on("/api/v1/common/download-url", (request, exchange) -> {
+            exchange.getResponseHeaders().add("Retry-After", "0");
+            StubServer.respond(exchange, 410, "{\"code\":404,\"msg\":\"gone\",\"request_id\":\"req_1\"}");
+        })) {
+            SpicyApiException gone = assertThrows(SpicyApiException.class,
+                    () -> server.clientBuilder().maxRetries(2).build().createDownloadUrl("task_123"));
+
+            assertEquals(410, gone.httpStatus());
+            assertEquals(404, gone.businessCode());
+            assertEquals("gone", gone.getMessage());
+            assertFalse(gone.transientFailure());
+            assertTrue(gone.remediation().contains("Resending does not help"), gone.remediation());
+            assertEquals(1, server.recorded().size());
+        }
+    }
 }

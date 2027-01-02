@@ -338,8 +338,9 @@ status alone cannot tell you what to do:
 | `40301` | this key is limited to other models | allow the model on the key, or use another key |
 | `40302` | the calling IP is not on the key's allow list | add the IP, or call from an allowed one |
 | `40303` | the service is not available in this region | nothing to retry |
-| `40309` | the account has not confirmed its owner is at least 18 | confirm it in your account |
+| `40309` | the input reuses an age-gated example file from a model page, and the account has not confirmed that its holder is an adult | confirm it once on the SpicyAPI website (open that model's page and view the blurred example), then resend; or use your own file |
 | `40310` | the account has not verified its email address | open the verification link; the same key then works |
+| `404` with HTTP `410` | the file existed, but has expired or was deleted; `httpStatus()` tells it from an ordinary `404` | resending does not help: run the task again, and download or save outputs before they expire |
 | `40901` | the price moved before the task was created | quote again, keep the same idempotency key |
 | `409` | with `Retry-After`: an earlier request with this key is still being processed; without: the key belongs to a different request | wait, then resend with the same key; for a genuinely new request use a new key |
 | `429` | too many requests | wait for `Retry-After`, then resend with the same idempotency key |

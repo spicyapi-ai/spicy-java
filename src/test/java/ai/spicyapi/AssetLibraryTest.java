@@ -694,6 +694,22 @@ class AssetLibraryTest {
     }
 
     @Test
+    @DisplayName("saving an output that is gone is a 410 with code 404, thrown as-is and not retried")
+    void savingAnOutputThatIsGone() throws Exception {
+        Reply gone = new Reply(410, failure(404, null), Map.of("Retry-After", "0"));
+        try (StubServer server = scripted(gone)) {
+            SpicyApiException refused = assertThrows(SpicyApiException.class,
+                    () -> client(server, 2).assets().create(CreateAssetRequest.fromTaskOutput("job_1", 0)));
+
+            assertEquals(410, refused.httpStatus());
+            assertEquals(404, refused.businessCode());
+            assertFalse(refused.transientFailure());
+            assertTrue(refused.remediation().contains("Resending does not help"), refused.remediation());
+            assertEquals(1, server.recorded().size(), "the file never comes back, whatever Retry-After says");
+        }
+    }
+
+    @Test
     @DisplayName("the daily limit surfaces at once with its reason and Retry-After, not after a futile wait")
     void dailyLimitFailsFast() throws Exception {
         Reply limited = new Reply(429, failure(429, "\"data\":{\"reason\":\"asset_daily_limit\"}"),

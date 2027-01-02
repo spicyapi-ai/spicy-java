@@ -98,6 +98,40 @@ class ContractDriftTest {
     }
 
     @Test
+    @DisplayName("the account refusals and the 410 that shares code 404 are in the pinned contract")
+    void accountAndGoneRefusalsExist() throws Exception {
+        Set<String> codes = enumAfter("    ErrorEnvelope:", "code:");
+        for (int code : new int[] {SpicyApiException.ADULT_CONFIRMATION_REQUIRED,
+                SpicyApiException.EMAIL_NOT_VERIFIED, 404}) {
+            assertTrue(codes.contains(Integer.toString(code)), "ErrorEnvelope.code does not list " + code);
+        }
+
+        String contract = Files.readString(PINNED, StandardCharsets.UTF_8);
+        assertTrue(block(contract, "  responses:", "    Gone:").contains("schemas/ErrorEnvelope'"),
+                "the Gone response does not use the error envelope");
+        for (String route : new String[] {"/api/v1/common/download-url", "/api/v1/assets"}) {
+            assertTrue(block(contract, "  " + route + ":", "    post:", "      responses:")
+                            .contains("\n        '410': { $ref: '#/components/responses/Gone' }"),
+                    "POST " + route + " does not document 410");
+        }
+    }
+
+    // The lines below each key in turn, up to the next line that is not indented more deeply than it.
+    private static String block(String contract, String... keys) {
+        String block = contract;
+        for (String key : keys) {
+            int start = block.indexOf("\n" + key + "\n") + 1;
+            if (start == 0) {
+                throw new AssertionError("the contract has no " + key.trim());
+            }
+            start += key.length();
+            Matcher end = Pattern.compile("\n {0," + (key.length() - key.stripLeading().length()) + "}\\S").matcher(block);
+            block = block.substring(start, end.find(start) ? end.start() : block.length());
+        }
+        return block;
+    }
+
+    @Test
     @DisplayName("AssetSort matches the sort parameter of listAssets in the contract")
     void assetSortsMatch() throws Exception {
         Set<String> ours = Arrays.stream(AssetSort.values())
